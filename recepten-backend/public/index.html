@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Receptenbibliotheek</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #f5f5f0; color: #1a1a1a; }
+  .container { max-width: 680px; margin: 0 auto; padding: 1.5rem 1rem; }
+  h1 { font-size: 22px; font-weight: 500; }
+  .sub { font-size: 13px; color: #888; margin-top: 3px; }
+  .header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 2rem; }
+  .btn { display: inline-block; padding: 8px 16px; background: #fff; border: 1px solid #ddd; border-radius: 8px; cursor: pointer; font-size: 13px; color: #1a1a1a; font-family: inherit; }
+  .btn:hover { background: #f0f0ec; }
+  .btn-primary { background: #1a1a1a; color: #fff; border-color: #1a1a1a; }
+  .btn-primary:hover { opacity: 0.85; }
+  .card { background: #fff; border: 1px solid #e8e8e4; border-radius: 12px; padding: 1.25rem; margin-bottom: 1rem; }
+  .label { font-size: 11px; font-weight: 500; color: #888; margin: 0 0 6px; text-transform: uppercase; letter-spacing: 0.05em; }
+  .upload-zone { border: 1px dashed #ccc; border-radius: 12px; padding: 3rem 2rem; text-align: center; background: #fafaf8; cursor: pointer; }
+  .upload-zone:hover { background: #f0f0ec; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 12px; }
+  .recipe-card { background: #fff; border: 1px solid #e8e8e4; border-radius: 12px; padding: 1rem; cursor: pointer; }
+  .recipe-card:hover { border-color: #aaa; }
+  .tag { display: inline-block; font-size: 11px; padding: 2px 8px; background: #f0f0ec; border-radius: 100px; color: #666; margin: 2px 2px 0 0; }
+  .divider { border: none; border-top: 1px solid #f0f0ec; margin: 1rem 0; }
+  .spinner { width: 24px; height: 24px; border: 2px solid #ddd; border-top-color: #1a1a1a; border-radius: 50%; animation: spin 0.8s linear infinite; margin: 0 auto 12px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .empty { text-align: center; padding: 4rem 0; }
+  input[type=file] { display: none; }
+  .preview { width: 100%; max-height: 200px; object-fit: cover; border-radius: 8px; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div class="container">
+  <div id="app"></div>
+</div>
+
+<script>
+let state = { view: 'library', recepten: [], loading: false, preview: null, error: null, geselecteerd: null };
+
+async function laadRecepten() {
+  try {
+    const r = await fetch('/recepten');
+    state.recepten = await r.json();
+  } catch(e) {}
+  render();
+}
+
+async function uploadFoto(file) {
+  state.loading = true;
+  state.preview = URL.createObjectURL(file);
+  state.error = null;
+  render();
+
+  try {
+    const form = new FormData();
+    form.append('foto', file);
+    const r = await fetch('/upload', { method: 'POST', body: form });
+    const data = await r.json();
+    if (!data.success) throw new Error(data.error);
+    await laadRecepten();
+    state.view = 'library';
+  } catch(e) {
+    state.error = 'Fout bij uploaden: ' + e.message;
+    state.view = 'import';
+  }
+  state.loading = false;
+  state.preview = null;
+  render();
+}
+
+function go(view, extra) {
+  state.view = view;
+  state.error = null;
+  if (extra) Object.assign(state, extra);
+  render();
+}
+
+async function verwijder(id) {
+  if (!confirm('Weet je zeker dat je dit recept wil verwijderen?')) return;
+  await fetch('/recepten/' + id, { method: 'DELETE' });
+  await laadRecepten();
+  state.view = 'library';
+  render();
+}
+
+function render() {
+  const { view, recepten, loading, preview, error, geselecteerd } = state;
+  let h = '';
+
+  h += `<div class="header"><div><h1>Receptenbibliotheek</h1><p class="sub">${recepten.length} ${recepten.length === 1 ? 'recept' : 'recepten'}</p></div><div style="display:flex;gap:8px;">`;
+  if (view !== 'library') h += `<button class="btn" onclick="go('library')">← Terug</button>`;
+  if (view === 'library') h += `<button class="btn btn-primary" onclick="go('import')">+ Recept toevoegen</button>`;
+  h += `</div></div>`;
+
+  if (view === 'library') {
+    if (!recepten.length) {
+      h += `<div class="empty"><p style="font-size:32px;margin-bottom:12px;">📖</p><p style="font-size:15px;font-weight:500;margin-bottom:6px;">Nog geen recepten</p><p style="font-size:13px;color:#888;margin-bottom:20px;">Upload een foto van een recept om te beginnen.</p><button class="btn" onclick="go('import')">Eerste recept toevoegen</button></div>`;
+    } else {
+      h += `<div class="grid">`;
+      recepten.forEach(r => {
+        const ingr = typeof r.ingredienten === 'string' ? JSON.parse(r.ingredienten) : r.ingredienten;
+        h += `<div class="recipe-card" onclick="go('detail',{geselecteerd:${JSON.stringify(r).replace(/"/g,'&quot;')}})">`;
+        h += r.foto_url ? `<img src="${r.foto_url}" style="width:100%;height:110px;object-fit:cover;border-radius:8px;margin-bottom:10px;" />` : `<div style="width:100%;height:110px;background:#f5f5f0;border-radius:8px;margin-bottom:10px;display:flex;align-items:center;justify-content:center;font-size:28px;">🍽</div>`;
+        h += `<p style="font-weight:500;font-size:14px;margin:0;">${r.naam}</p><p style="font-size:12px;color:#888;margin:3px 0 6px;">${[r.porties && r.porties + ' p.', r.keuken].filter(Boolean).join(' · ')}</p>`;
+        (r.tags || []).slice(0, 2).forEach(t => { h += `<span class="tag">${t}</span>`; });
+        h += `</div>`;
+      });
+      h += `</div>`;
+    }
+  }
+
+  if (view === 'import') {
+    if (loading) {
+      h += `<div style="text-align:center;padding:3rem 0;">`;
+      if (preview) h += `<img src="${preview}" style="max-width:200px;border-radius:8px;margin-bottom:1rem;display:block;margin:0 auto 1rem;" />`;
+      h += `<div class="spinner"></div><p style="font-size:14px;color:#888;">Claude leest het recept uit en vertaalt naar Nederlands...</p></div>`;
+    } else {
+      h += `<label for="fi"><div class="upload-zone"><p style="font-size:32px;margin-bottom:12px;">📷</p><p style="font-size:15px;font-weight:500;margin-bottom:6px;">Foto van recept uploaden</p><p style="font-size:13px;color:#888;margin-bottom:16px;">Maak een foto met je telefoon of upload uit je galerij</p><span class="btn">Foto kiezen</span></div></label><input id="fi" type="file" accept="image/*" onchange="uploadFoto(this.files[0])" />`;
+      if (error) h += `<p style="font-size:13px;color:#cc3333;margin-top:12px;text-align:center;">${error}</p>`;
+    }
+  }
+
+  if (view === 'detail' && geselecteerd) {
+    const s = geselecteerd;
+    const ingr = typeof s.ingredienten === 'string' ? JSON.parse(s.ingredienten) : (s.ingredienten || []);
+    const stappen = typeof s.stappen === 'string' ? JSON.parse(s.stappen) : (s.stappen || []);
+    h += `<div class="card">`;
+    if (s.foto_url) h += `<img src="${s.foto_url}" class="preview" />`;
+    h += `<h2 style="font-size:18px;font-weight:500;margin-bottom:4px;">${s.naam}</h2>`;
+    h += `<p style="font-size:13px;color:#888;margin-bottom:1rem;">${[s.porties && s.porties + ' personen', s.keuken, s.bereidingstijd && 'prep ' + s.bereidingstijd, s.kooktijd && 'koken ' + s.kooktijd].filter(Boolean).join(' · ')}</p>`;
+    if ((s.tags || []).length) { h += `<div style="margin-bottom:1rem;">`; s.tags.forEach(t => { h += `<span class="tag">${t}</span>`; }); h += `</div>`; }
+    h += `<hr class="divider"><p class="label">Ingrediënten</p>`;
+    ingr.forEach(i => { h += `<p style="font-size:13px;margin:3px 0;">${[i.hoeveelheid, i.eenheid, i.item].filter(Boolean).join(' ')}</p>`; });
+    h += `<hr class="divider"><p class="label">Bereiding</p>`;
+    stappen.forEach((s2, i) => { h += `<p style="font-size:13px;margin:6px 0;"><span style="font-weight:500;">${i + 1}.</span> ${s2}</p>`; });
+    h += `<hr class="divider"><button class="btn" style="font-size:13px;color:#cc3333;border-color:transparent;" onclick="verwijder(${s.id})">Verwijderen</button>`;
+    h += `</div>`;
+  }
+
+  document.getElementById('app').innerHTML = h;
+}
+
+window.go = go;
+window.verwijder = verwijder;
+window.uploadFoto = uploadFoto;
+
+laadRecepten();
+</script>
+</body>
+</html>
