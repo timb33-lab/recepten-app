@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Receptenbibliotheek</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #f5f5f0; color: #1a1a1a; }
@@ -15,7 +16,19 @@
   .btn:hover { background: #f0f0ec; }
   .btn-primary { background: #1a1a1a; color: #fff; border-color: #1a1a1a; }
   .btn-primary:hover { opacity: 0.85; }
+  .btn-google { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; padding: 10px 16px; background: #fff; border: 1px solid #ddd; border-radius: 8px; cursor: pointer; font-size: 14px; color: #1a1a1a; font-family: inherit; }
+  .btn-google:hover { background: #f0f0ec; }
+  .btn-full { width: 100%; padding: 10px 16px; font-size: 14px; }
   .card { background: #fff; border: 1px solid #e8e8e4; border-radius: 12px; padding: 1.25rem; margin-bottom: 1rem; }
+  .auth-card { background: #fff; border: 1px solid #e8e8e4; border-radius: 12px; padding: 2rem; max-width: 360px; margin: 4rem auto 0; }
+  .auth-card h2 { font-size: 18px; font-weight: 500; margin-bottom: 6px; }
+  .auth-card .desc { font-size: 13px; color: #888; margin-bottom: 1.5rem; }
+  .form-group { margin-bottom: 1rem; }
+  .form-group label { display: block; font-size: 12px; font-weight: 500; color: #555; margin-bottom: 5px; }
+  .form-group input { width: 100%; padding: 9px 12px; border: 1px solid #ddd; border-radius: 8px; font-size: 14px; font-family: inherit; outline: none; }
+  .form-group input:focus { border-color: #1a1a1a; }
+  .divider-or { display: flex; align-items: center; gap: 10px; margin: 1rem 0; color: #bbb; font-size: 12px; }
+  .divider-or::before, .divider-or::after { content: ''; flex: 1; border-top: 1px solid #e8e8e4; }
   .label { font-size: 11px; font-weight: 500; color: #888; margin: 0 0 6px; text-transform: uppercase; letter-spacing: 0.05em; }
   .upload-zone { border: 1px dashed #ccc; border-radius: 12px; padding: 3rem 2rem; text-align: center; background: #fafaf8; cursor: pointer; }
   .upload-zone:hover { background: #f0f0ec; }
@@ -25,10 +38,15 @@
   .tag { display: inline-block; font-size: 11px; padding: 2px 8px; background: #f0f0ec; border-radius: 100px; color: #666; margin: 2px 2px 0 0; }
   .divider { border: none; border-top: 1px solid #f0f0ec; margin: 1rem 0; }
   .spinner { width: 24px; height: 24px; border: 2px solid #ddd; border-top-color: #1a1a1a; border-radius: 50%; animation: spin 0.8s linear infinite; margin: 0 auto 12px; }
+  .spinner-lg { width: 32px; height: 32px; border-width: 3px; margin: 6rem auto; }
   @keyframes spin { to { transform: rotate(360deg); } }
   .empty { text-align: center; padding: 4rem 0; }
   input[type=file] { display: none; }
   .preview { width: 100%; max-height: 200px; object-fit: cover; border-radius: 8px; margin-bottom: 1rem; }
+  .err { font-size: 13px; color: #cc3333; margin-top: 10px; text-align: center; }
+  .success-msg { font-size: 13px; color: #2d7a2d; background: #edf7ed; border: 1px solid #b6dfb6; border-radius: 8px; padding: 10px 14px; margin-top: 10px; }
+  .link-btn { background: none; border: none; color: #555; font-size: 13px; cursor: pointer; padding: 0; font-family: inherit; text-decoration: underline; }
+  .link-btn:hover { color: #1a1a1a; }
 </style>
 </head>
 <body>
@@ -37,7 +55,16 @@
 </div>
 
 <script>
-let state = { view: 'library', recepten: [], loading: false, preview: null, error: null, geselecteerdId: null };
+let supabaseClient = null;
+let state = {
+  view: 'loading',
+  recepten: [],
+  loading: false,
+  preview: null,
+  error: null,
+  geselecteerdId: null,
+  resetSuccess: false,
+};
 
 function esc(str) {
   return String(str ?? '')
@@ -52,17 +79,33 @@ function safeUrl(url) {
   if (!url) return null;
   try {
     const u = new URL(url);
-    if (u.protocol === 'https:' || u.protocol === 'http:') return esc(url);
+    if (u.protocol === 'https:' || u.protocol === 'http:') return url;
   } catch (e) {}
   return null;
 }
 
+async function apiFetch(url, options = {}) {
+  const { data: { session } } = await supabaseClient.auth.getSession();
+  if (!session) {
+    state.view = 'login';
+    render();
+    return null;
+  }
+  const headers = { 'Authorization': `Bearer ${session.access_token}`, ...(options.headers || {}) };
+  const res = await fetch(url, { ...options, headers });
+  if (res.status === 401) {
+    await supabaseClient.auth.signOut();
+    return null;
+  }
+  return res;
+}
+
 async function laadRecepten() {
   try {
-    const r = await fetch('/recepten');
+    const r = await apiFetch('/recepten');
+    if (!r) return;
     state.recepten = await r.json();
-  } catch(e) {}
-  render();
+  } catch (e) {}
 }
 
 async function uploadFoto(file) {
@@ -70,17 +113,17 @@ async function uploadFoto(file) {
   state.preview = URL.createObjectURL(file);
   state.error = null;
   render();
-
   try {
     const form = new FormData();
     form.append('foto', file);
-    const r = await fetch('/upload', { method: 'POST', body: form });
+    const r = await apiFetch('/upload', { method: 'POST', body: form });
+    if (!r) return;
     const data = await r.json();
     if (!data.success) throw new Error(data.error);
     await laadRecepten();
     state.view = 'library';
-  } catch(e) {
-    state.error = 'Fout bij uploaden: ' + esc(e.message);
+  } catch (e) {
+    state.error = 'Fout bij uploaden: ' + e.message;
     state.view = 'import';
   }
   state.loading = false;
@@ -91,52 +134,146 @@ async function uploadFoto(file) {
 function go(view, id) {
   state.view = view;
   state.error = null;
+  state.resetSuccess = false;
   if (id !== undefined) state.geselecteerdId = id;
   render();
 }
 
 async function verwijder(id) {
   if (!confirm('Weet je zeker dat je dit recept wil verwijderen?')) return;
-  await fetch('/recepten/' + encodeURIComponent(id), { method: 'DELETE' });
+  const r = await apiFetch('/recepten/' + encodeURIComponent(id), { method: 'DELETE' });
+  if (!r) return;
   await laadRecepten();
   state.view = 'library';
   render();
 }
 
+async function login(email, password) {
+  state.error = null;
+  const { error } = await supabaseClient.auth.signInWithPassword({ email, password });
+  if (error) {
+    state.error = 'Ongeldig e-mailadres of wachtwoord.';
+    render();
+    return;
+  }
+  await laadRecepten();
+  state.view = 'library';
+  render();
+}
+
+async function loginMetGoogle() {
+  state.error = null;
+  const { error } = await supabaseClient.auth.signInWithOAuth({
+    provider: 'google',
+    options: { redirectTo: window.location.origin },
+  });
+  if (error) {
+    state.error = 'Google inloggen mislukt.';
+    render();
+  }
+}
+
+async function vraagWachtwoordReset(email) {
+  state.error = null;
+  await supabaseClient.auth.resetPasswordForEmail(email, {
+    redirectTo: window.location.origin,
+  });
+  state.resetSuccess = true;
+  render();
+}
+
+async function stelWachtwoordIn(password, confirmPassword) {
+  state.error = null;
+  if (password.length < 8) {
+    state.error = 'Wachtwoord moet minimaal 8 tekens bevatten.';
+    render();
+    return;
+  }
+  if (password !== confirmPassword) {
+    state.error = 'Wachtwoorden komen niet overeen.';
+    render();
+    return;
+  }
+  const { error } = await supabaseClient.auth.updateUser({ password });
+  if (error) {
+    state.error = 'Bijwerken mislukt. Probeer opnieuw via de reset-link.';
+    render();
+    return;
+  }
+  history.replaceState(null, '', window.location.pathname);
+  await laadRecepten();
+  state.view = 'library';
+  render();
+}
+
+async function uitloggen() {
+  await supabaseClient.auth.signOut();
+}
+
+async function init() {
+  try {
+    const res = await fetch('/api/config');
+    const { supabaseUrl, supabaseAnonKey } = await res.json();
+    supabaseClient = supabase.createClient(supabaseUrl, supabaseAnonKey);
+
+    supabaseClient.auth.onAuthStateChange((event, session) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        state.view = 'update-password';
+        state.error = null;
+        render();
+      } else if (event === 'SIGNED_OUT') {
+        state.view = 'login';
+        state.recepten = [];
+        render();
+      }
+    });
+
+    const isRecovery = window.location.hash.includes('type=recovery');
+    const { data: { session } } = await supabaseClient.auth.getSession();
+
+    if (isRecovery && session) {
+      state.view = 'update-password';
+    } else if (session) {
+      await laadRecepten();
+      state.view = 'library';
+    } else {
+      state.view = 'login';
+    }
+  } catch (e) {
+    state.view = 'login';
+    state.error = 'Kon de app niet laden. Probeer de pagina te vernieuwen.';
+  }
+  render();
+}
+
 function render() {
-  const { view, recepten, loading, preview, error, geselecteerdId } = state;
-  const geselecteerd = recepten.find(r => r.id === geselecteerdId) || null;
   const app = document.getElementById('app');
+  const { view, recepten, loading, preview, error, geselecteerdId, resetSuccess } = state;
+  const geselecteerd = recepten.find(r => r.id === geselecteerdId) || null;
 
-  const header = document.createElement('div');
-  header.className = 'header';
-
-  const headerLeft = document.createElement('div');
-  const h1 = document.createElement('h1');
-  h1.textContent = 'Receptenbibliotheek';
-  const sub = document.createElement('p');
-  sub.className = 'sub';
-  sub.textContent = `${recepten.length} ${recepten.length === 1 ? 'recept' : 'recepten'}`;
-  headerLeft.append(h1, sub);
-
-  const headerRight = document.createElement('div');
-  headerRight.style.cssText = 'display:flex;gap:8px;';
-  if (view !== 'library') {
-    const backBtn = document.createElement('button');
-    backBtn.className = 'btn';
-    backBtn.textContent = '← Terug';
-    backBtn.onclick = () => go('library');
-    headerRight.appendChild(backBtn);
+  if (view === 'loading') {
+    const spinner = document.createElement('div');
+    spinner.className = 'spinner spinner-lg';
+    app.replaceChildren(spinner);
+    return;
   }
-  if (view === 'library') {
-    const addBtn = document.createElement('button');
-    addBtn.className = 'btn btn-primary';
-    addBtn.textContent = '+ Recept toevoegen';
-    addBtn.onclick = () => go('import');
-    headerRight.appendChild(addBtn);
-  }
-  header.append(headerLeft, headerRight);
 
+  if (view === 'login') {
+    app.replaceChildren(buildLoginView(error));
+    return;
+  }
+
+  if (view === 'reset-request') {
+    app.replaceChildren(buildResetRequestView(error, resetSuccess));
+    return;
+  }
+
+  if (view === 'update-password') {
+    app.replaceChildren(buildUpdatePasswordView(error));
+    return;
+  }
+
+  const header = buildHeader(view);
   const content = document.createElement('div');
 
   if (view === 'library') {
@@ -163,7 +300,6 @@ function render() {
         const card = document.createElement('div');
         card.className = 'recipe-card';
         card.onclick = () => go('detail', r.id);
-
         const fotoUrl = safeUrl(r.foto_url);
         if (fotoUrl) {
           const img = document.createElement('img');
@@ -172,29 +308,24 @@ function render() {
           img.alt = '';
           card.appendChild(img);
         } else {
-          const placeholder = document.createElement('div');
-          placeholder.style.cssText = 'width:100%;height:110px;background:#f5f5f0;border-radius:8px;margin-bottom:10px;display:flex;align-items:center;justify-content:center;font-size:28px;';
-          placeholder.textContent = '🍽';
-          card.appendChild(placeholder);
+          const ph = document.createElement('div');
+          ph.style.cssText = 'width:100%;height:110px;background:#f5f5f0;border-radius:8px;margin-bottom:10px;display:flex;align-items:center;justify-content:center;font-size:28px;';
+          ph.textContent = '🍽';
+          card.appendChild(ph);
         }
-
         const naam = document.createElement('p');
         naam.style.cssText = 'font-weight:500;font-size:14px;margin:0;';
         naam.textContent = r.naam || '';
-        card.appendChild(naam);
-
         const meta = document.createElement('p');
         meta.style.cssText = 'font-size:12px;color:#888;margin:3px 0 6px;';
         meta.textContent = [r.porties && r.porties + ' p.', r.keuken].filter(Boolean).join(' · ');
-        card.appendChild(meta);
-
+        card.append(naam, meta);
         (r.tags || []).slice(0, 2).forEach(t => {
           const tag = document.createElement('span');
           tag.className = 'tag';
           tag.textContent = t;
           card.appendChild(tag);
         });
-
         grid.appendChild(card);
       });
       content.appendChild(grid);
@@ -236,18 +367,15 @@ function render() {
       kiesBtn.textContent = 'Foto kiezen';
       zone.append(zt1, zt2, kiesBtn);
       label.appendChild(zone);
-
       const input = document.createElement('input');
       input.id = 'fi';
       input.type = 'file';
       input.accept = 'image/*';
       input.onchange = () => uploadFoto(input.files[0]);
-
       content.append(label, input);
-
       if (error) {
         const errEl = document.createElement('p');
-        errEl.style.cssText = 'font-size:13px;color:#cc3333;margin-top:12px;text-align:center;';
+        errEl.className = 'err';
         errEl.textContent = error;
         content.appendChild(errEl);
       }
@@ -258,10 +386,8 @@ function render() {
     const s = geselecteerd;
     const ingr = typeof s.ingredienten === 'string' ? JSON.parse(s.ingredienten) : (s.ingredienten || []);
     const stappen = typeof s.stappen === 'string' ? JSON.parse(s.stappen) : (s.stappen || []);
-
     const card = document.createElement('div');
     card.className = 'card';
-
     const fotoUrl = safeUrl(s.foto_url);
     if (fotoUrl) {
       const img = document.createElement('img');
@@ -270,23 +396,14 @@ function render() {
       img.alt = '';
       card.appendChild(img);
     }
-
     const naam = document.createElement('h2');
     naam.style.cssText = 'font-size:18px;font-weight:500;margin-bottom:4px;';
     naam.textContent = s.naam || '';
-    card.appendChild(naam);
-
-    const metaParts = [
-      s.porties && s.porties + ' personen',
-      s.keuken,
-      s.bereidingstijd && 'prep ' + s.bereidingstijd,
-      s.kooktijd && 'koken ' + s.kooktijd
-    ].filter(Boolean);
+    const metaParts = [s.porties && s.porties + ' personen', s.keuken, s.bereidingstijd && 'prep ' + s.bereidingstijd, s.kooktijd && 'koken ' + s.kooktijd].filter(Boolean);
     const meta = document.createElement('p');
     meta.style.cssText = 'font-size:13px;color:#888;margin-bottom:1rem;';
     meta.textContent = metaParts.join(' · ');
-    card.appendChild(meta);
-
+    card.append(naam, meta);
     if ((s.tags || []).length) {
       const tagsDiv = document.createElement('div');
       tagsDiv.style.marginBottom = '1rem';
@@ -298,59 +415,286 @@ function render() {
       });
       card.appendChild(tagsDiv);
     }
-
-    const hr1 = document.createElement('hr');
-    hr1.className = 'divider';
-    const ingrLabel = document.createElement('p');
-    ingrLabel.className = 'label';
-    ingrLabel.textContent = 'Ingrediënten';
+    const hr1 = document.createElement('hr'); hr1.className = 'divider';
+    const ingrLabel = document.createElement('p'); ingrLabel.className = 'label'; ingrLabel.textContent = 'Ingrediënten';
     card.append(hr1, ingrLabel);
-
     ingr.forEach(i => {
       const p = document.createElement('p');
       p.style.cssText = 'font-size:13px;margin:3px 0;';
       p.textContent = [i.hoeveelheid, i.eenheid, i.item].filter(Boolean).join(' ');
       card.appendChild(p);
     });
-
-    const hr2 = document.createElement('hr');
-    hr2.className = 'divider';
-    const stapLabel = document.createElement('p');
-    stapLabel.className = 'label';
-    stapLabel.textContent = 'Bereiding';
+    const hr2 = document.createElement('hr'); hr2.className = 'divider';
+    const stapLabel = document.createElement('p'); stapLabel.className = 'label'; stapLabel.textContent = 'Bereiding';
     card.append(hr2, stapLabel);
-
     stappen.forEach((stap, i) => {
       const p = document.createElement('p');
       p.style.cssText = 'font-size:13px;margin:6px 0;';
       const nr = document.createElement('span');
       nr.style.fontWeight = '500';
       nr.textContent = (i + 1) + '. ';
-      p.appendChild(nr);
-      p.appendChild(document.createTextNode(stap));
+      p.append(nr, document.createTextNode(stap));
       card.appendChild(p);
     });
-
-    const hr3 = document.createElement('hr');
-    hr3.className = 'divider';
+    const hr3 = document.createElement('hr'); hr3.className = 'divider';
     const delBtn = document.createElement('button');
     delBtn.className = 'btn';
     delBtn.style.cssText = 'font-size:13px;color:#cc3333;border-color:transparent;';
     delBtn.textContent = 'Verwijderen';
     delBtn.onclick = () => verwijder(s.id);
     card.append(hr3, delBtn);
-
     content.appendChild(card);
   }
 
   app.replaceChildren(header, content);
 }
 
+function buildHeader(view) {
+  const header = document.createElement('div');
+  header.className = 'header';
+  const left = document.createElement('div');
+  const h1 = document.createElement('h1');
+  h1.textContent = 'Receptenbibliotheek';
+  const sub = document.createElement('p');
+  sub.className = 'sub';
+  sub.textContent = `${state.recepten.length} ${state.recepten.length === 1 ? 'recept' : 'recepten'}`;
+  left.append(h1, sub);
+  const right = document.createElement('div');
+  right.style.cssText = 'display:flex;gap:8px;';
+  if (view !== 'library') {
+    const backBtn = document.createElement('button');
+    backBtn.className = 'btn';
+    backBtn.textContent = '← Terug';
+    backBtn.onclick = () => go('library');
+    right.appendChild(backBtn);
+  }
+  if (view === 'library') {
+    const addBtn = document.createElement('button');
+    addBtn.className = 'btn btn-primary';
+    addBtn.textContent = '+ Recept toevoegen';
+    addBtn.onclick = () => go('import');
+    right.appendChild(addBtn);
+  }
+  const logoutBtn = document.createElement('button');
+  logoutBtn.className = 'btn';
+  logoutBtn.textContent = 'Uitloggen';
+  logoutBtn.onclick = uitloggen;
+  right.appendChild(logoutBtn);
+  header.append(left, right);
+  return header;
+}
+
+function buildLoginView(error) {
+  const wrap = document.createElement('div');
+  const card = document.createElement('div');
+  card.className = 'auth-card';
+
+  const h2 = document.createElement('h2');
+  h2.textContent = 'Inloggen';
+  const desc = document.createElement('p');
+  desc.className = 'desc';
+  desc.textContent = 'Log in om toegang te krijgen tot je receptenbibliotheek.';
+  card.append(h2, desc);
+
+  const googleBtn = document.createElement('button');
+  googleBtn.className = 'btn-google';
+  googleBtn.innerHTML = '<svg width="18" height="18" viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.2l6.8-6.8C35.8 2.3 30.2 0 24 0 14.6 0 6.5 5.4 2.5 13.3l7.9 6.1C12.3 13.3 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v8.5h12.7c-.6 3-2.3 5.5-4.8 7.2l7.5 5.8c4.4-4.1 7.1-10.1 7.1-17z"/><path fill="#FBBC05" d="M10.4 28.6A14.5 14.5 0 0 1 9.5 24c0-1.6.3-3.1.9-4.6l-7.9-6.1A23.9 23.9 0 0 0 0 24c0 3.9.9 7.5 2.5 10.7l7.9-6.1z"/><path fill="#34A853" d="M24 48c6.2 0 11.4-2 15.2-5.5l-7.5-5.8c-2 1.4-4.6 2.2-7.7 2.2-6.3 0-11.6-3.8-13.6-9.3l-7.9 6.1C6.5 42.6 14.6 48 24 48z"/></svg>';
+  googleBtn.appendChild(document.createTextNode('Inloggen met Google'));
+  googleBtn.onclick = loginMetGoogle;
+  card.appendChild(googleBtn);
+
+  const dividerOr = document.createElement('div');
+  dividerOr.className = 'divider-or';
+  dividerOr.textContent = 'of';
+  card.appendChild(dividerOr);
+
+  const form = document.createElement('form');
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    const email = form.querySelector('#email').value.trim();
+    const password = form.querySelector('#password').value;
+    login(email, password);
+  };
+
+  const emailGroup = document.createElement('div');
+  emailGroup.className = 'form-group';
+  const emailLabel = document.createElement('label');
+  emailLabel.htmlFor = 'email';
+  emailLabel.textContent = 'E-mailadres';
+  const emailInput = document.createElement('input');
+  emailInput.id = 'email';
+  emailInput.type = 'email';
+  emailInput.placeholder = 'naam@voorbeeld.nl';
+  emailInput.required = true;
+  emailGroup.append(emailLabel, emailInput);
+
+  const passGroup = document.createElement('div');
+  passGroup.className = 'form-group';
+  const passLabel = document.createElement('label');
+  passLabel.htmlFor = 'password';
+  passLabel.textContent = 'Wachtwoord';
+  const passInput = document.createElement('input');
+  passInput.id = 'password';
+  passInput.type = 'password';
+  passInput.placeholder = '••••••••';
+  passInput.required = true;
+  passGroup.append(passLabel, passInput);
+
+  const loginBtn = document.createElement('button');
+  loginBtn.type = 'submit';
+  loginBtn.className = 'btn btn-primary btn-full';
+  loginBtn.textContent = 'Inloggen';
+
+  form.append(emailGroup, passGroup, loginBtn);
+  card.appendChild(form);
+
+  if (error) {
+    const errEl = document.createElement('p');
+    errEl.className = 'err';
+    errEl.textContent = error;
+    card.appendChild(errEl);
+  }
+
+  const forgotBtn = document.createElement('button');
+  forgotBtn.className = 'link-btn';
+  forgotBtn.style.cssText = 'display:block;margin:14px auto 0;';
+  forgotBtn.textContent = 'Wachtwoord vergeten?';
+  forgotBtn.onclick = () => go('reset-request');
+  card.appendChild(forgotBtn);
+
+  wrap.appendChild(card);
+  return wrap;
+}
+
+function buildResetRequestView(error, success) {
+  const wrap = document.createElement('div');
+  const card = document.createElement('div');
+  card.className = 'auth-card';
+
+  const h2 = document.createElement('h2');
+  h2.textContent = 'Wachtwoord vergeten';
+  const desc = document.createElement('p');
+  desc.className = 'desc';
+  desc.textContent = 'Vul je e-mailadres in. Als er een account bestaat, ontvang je een reset-link.';
+  card.append(h2, desc);
+
+  if (success) {
+    const msg = document.createElement('div');
+    msg.className = 'success-msg';
+    msg.textContent = 'Als dit e-mailadres bekend is, ontvang je binnen enkele minuten een reset-link.';
+    card.appendChild(msg);
+  } else {
+    const form = document.createElement('form');
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const email = form.querySelector('#reset-email').value.trim();
+      vraagWachtwoordReset(email);
+    };
+    const emailGroup = document.createElement('div');
+    emailGroup.className = 'form-group';
+    const emailLabel = document.createElement('label');
+    emailLabel.htmlFor = 'reset-email';
+    emailLabel.textContent = 'E-mailadres';
+    const emailInput = document.createElement('input');
+    emailInput.id = 'reset-email';
+    emailInput.type = 'email';
+    emailInput.placeholder = 'naam@voorbeeld.nl';
+    emailInput.required = true;
+    emailGroup.append(emailLabel, emailInput);
+    const sendBtn = document.createElement('button');
+    sendBtn.type = 'submit';
+    sendBtn.className = 'btn btn-primary btn-full';
+    sendBtn.textContent = 'Reset-link versturen';
+    form.append(emailGroup, sendBtn);
+    card.appendChild(form);
+    if (error) {
+      const errEl = document.createElement('p');
+      errEl.className = 'err';
+      errEl.textContent = error;
+      card.appendChild(errEl);
+    }
+  }
+
+  const backBtn = document.createElement('button');
+  backBtn.className = 'link-btn';
+  backBtn.style.cssText = 'display:block;margin:14px auto 0;';
+  backBtn.textContent = '← Terug naar inloggen';
+  backBtn.onclick = () => go('login');
+  card.appendChild(backBtn);
+
+  wrap.appendChild(card);
+  return wrap;
+}
+
+function buildUpdatePasswordView(error) {
+  const wrap = document.createElement('div');
+  const card = document.createElement('div');
+  card.className = 'auth-card';
+
+  const h2 = document.createElement('h2');
+  h2.textContent = 'Nieuw wachtwoord instellen';
+  const desc = document.createElement('p');
+  desc.className = 'desc';
+  desc.textContent = 'Kies een nieuw wachtwoord van minimaal 8 tekens.';
+  card.append(h2, desc);
+
+  const form = document.createElement('form');
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    const pw = form.querySelector('#new-password').value;
+    const pw2 = form.querySelector('#confirm-password').value;
+    stelWachtwoordIn(pw, pw2);
+  };
+
+  const p1Group = document.createElement('div');
+  p1Group.className = 'form-group';
+  const p1Label = document.createElement('label');
+  p1Label.htmlFor = 'new-password';
+  p1Label.textContent = 'Nieuw wachtwoord';
+  const p1Input = document.createElement('input');
+  p1Input.id = 'new-password';
+  p1Input.type = 'password';
+  p1Input.placeholder = '••••••••';
+  p1Input.minLength = 8;
+  p1Input.required = true;
+  p1Group.append(p1Label, p1Input);
+
+  const p2Group = document.createElement('div');
+  p2Group.className = 'form-group';
+  const p2Label = document.createElement('label');
+  p2Label.htmlFor = 'confirm-password';
+  p2Label.textContent = 'Bevestig wachtwoord';
+  const p2Input = document.createElement('input');
+  p2Input.id = 'confirm-password';
+  p2Input.type = 'password';
+  p2Input.placeholder = '••••••••';
+  p2Input.required = true;
+  p2Group.append(p2Label, p2Input);
+
+  const saveBtn = document.createElement('button');
+  saveBtn.type = 'submit';
+  saveBtn.className = 'btn btn-primary btn-full';
+  saveBtn.textContent = 'Wachtwoord opslaan';
+
+  form.append(p1Group, p2Group, saveBtn);
+  card.appendChild(form);
+
+  if (error) {
+    const errEl = document.createElement('p');
+    errEl.className = 'err';
+    errEl.textContent = error;
+    card.appendChild(errEl);
+  }
+
+  wrap.appendChild(card);
+  return wrap;
+}
+
 window.go = go;
 window.verwijder = verwijder;
 window.uploadFoto = uploadFoto;
 
-laadRecepten();
+init();
 </script>
 </body>
 </html>

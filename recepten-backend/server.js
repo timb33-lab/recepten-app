@@ -10,10 +10,11 @@ const app = express();
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_KEY;
+const SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY;
 const ANTHROPIC_KEY = process.env.ANTHROPIC_KEY;
 
-if (!SUPABASE_URL || !SUPABASE_KEY || !ANTHROPIC_KEY) {
-  console.error('Vereiste omgevingsvariabelen ontbreken: SUPABASE_URL, SUPABASE_KEY, ANTHROPIC_KEY');
+if (!SUPABASE_URL || !SUPABASE_KEY || !SUPABASE_ANON_KEY || !ANTHROPIC_KEY) {
+  console.error('Vereiste omgevingsvariabelen ontbreken: SUPABASE_URL, SUPABASE_KEY, SUPABASE_ANON_KEY, ANTHROPIC_KEY');
   process.exit(1);
 }
 
@@ -25,8 +26,9 @@ app.use(helmet({
     directives: {
       defaultSrc: ["'self'"],
       imgSrc: ["'self'", "data:", "https:"],
-      scriptSrc: ["'self'", "'unsafe-inline'"],
+      scriptSrc: ["'self'", "'unsafe-inline'", "https://cdn.jsdelivr.net"],
       styleSrc: ["'self'", "'unsafe-inline'"],
+      connectSrc: ["'self'", "https:"],
     },
   },
 }));
@@ -57,7 +59,24 @@ const upload = multer({
 
 app.use(express.static('public'));
 
-app.post('/upload', uploadLimiter, upload.single('foto'), async (req, res) => {
+app.get('/api/config', (req, res) => {
+  res.json({ supabaseUrl: SUPABASE_URL, supabaseAnonKey: SUPABASE_ANON_KEY });
+});
+
+async function requireAuth(req, res, next) {
+  const auth = req.headers.authorization;
+  if (!auth?.startsWith('Bearer ')) {
+    return res.status(401).json({ error: 'Niet geautoriseerd.' });
+  }
+  const token = auth.slice(7);
+  const { data: { user }, error } = await supabase.auth.getUser(token);
+  if (error || !user) {
+    return res.status(401).json({ error: 'Niet geautoriseerd.' });
+  }
+  next();
+}
+
+app.post('/upload', requireAuth, uploadLimiter, upload.single('foto'), async (req, res) => {
   try {
     if (!req.file) {
       return res.status(400).json({ error: 'Geen bestand ontvangen.' });
@@ -140,7 +159,7 @@ app.post('/upload', uploadLimiter, upload.single('foto'), async (req, res) => {
   }
 });
 
-app.get('/recepten', async (req, res) => {
+app.get('/recepten', requireAuth, async (req, res) => {
   try {
     const { data, error } = await supabase.from('recepten').select('*').order('aangemaakt_op', { ascending: false });
     if (error) throw error;
@@ -151,7 +170,7 @@ app.get('/recepten', async (req, res) => {
   }
 });
 
-app.delete('/recepten/:id', async (req, res) => {
+app.delete('/recepten/:id', requireAuth, async (req, res) => {
   try {
     const id = req.params.id;
     if (!id || !/^[0-9a-f-]+$/i.test(id)) {
