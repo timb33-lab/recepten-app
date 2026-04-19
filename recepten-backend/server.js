@@ -1,27 +1,76 @@
 const express = require('express');
 const multer = require('multer');
+const helmet = require('helmet');
+const rateLimit = require('express-rate-limit');
 const { createClient } = require('@supabase/supabase-js');
 const Anthropic = require('@anthropic-ai/sdk');
 const fs = require('fs');
 
 const app = express();
-const upload = multer({ dest: 'uploads/' });
-
-app.use(express.json());
-app.use(express.static('public'));
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_KEY;
 const ANTHROPIC_KEY = process.env.ANTHROPIC_KEY;
 
-app.post('/upload', upload.single('foto'), async (req, res) => {
+if (!SUPABASE_URL || !SUPABASE_KEY || !ANTHROPIC_KEY) {
+  console.error('Vereiste omgevingsvariabelen ontbreken: SUPABASE_URL, SUPABASE_KEY, ANTHROPIC_KEY');
+  process.exit(1);
+}
+
+const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
+const anthropic = new Anthropic({ apiKey: ANTHROPIC_KEY });
+
+app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      imgSrc: ["'self'", "data:", "https:"],
+      scriptSrc: ["'self'", "'unsafe-inline'"],
+      styleSrc: ["'self'", "'unsafe-inline'"],
+    },
+  },
+}));
+
+app.use(express.json());
+
+const uploadLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  message: { error: 'Te veel upload-pogingen. Probeer het over 15 minuten opnieuw.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+const TOEGESTANE_MIMETYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+
+const upload = multer({
+  dest: 'uploads/',
+  limits: { fileSize: 10 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    if (TOEGESTANE_MIMETYPES.has(file.mimetype)) {
+      cb(null, true);
+    } else {
+      cb(new Error('Alleen afbeeldingen (JPEG, PNG, WebP, GIF) zijn toegestaan.'));
+    }
+  },
+});
+
+app.use(express.static('public'));
+
+app.post('/upload', uploadLimiter, upload.single('foto'), async (req, res) => {
   try {
-    const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
-    const anthropic = new Anthropic({ apiKey: ANTHROPIC_KEY });
+    if (!req.file) {
+      return res.status(400).json({ error: 'Geen bestand ontvangen.' });
+    }
+
+    const mediaType = req.file.mimetype;
+    if (!TOEGESTANE_MIMETYPES.has(mediaType)) {
+      fs.unlinkSync(req.file.path);
+      return res.status(400).json({ error: 'Ongeldig bestandstype.' });
+    }
 
     const imageData = fs.readFileSync(req.file.path);
     const base64 = imageData.toString('base64');
-    const mediaType = req.file.mimetype;
 
     const response = await anthropic.messages.create({
       model: 'claude-opus-4-6',
@@ -39,31 +88,38 @@ app.post('/upload', upload.single('foto'), async (req, res) => {
     const clean = text.replace(/```json|```/g, '').trim();
     const recept = JSON.parse(clean);
 
-    // Sla foto op
+    const naam = String(recept.naam || '').slice(0, 200);
+    const keuken = String(recept.keuken || '').slice(0, 100);
+    const bereidingstijd = String(recept.bereidingstijd || '').slice(0, 50);
+    const kooktijd = String(recept.kooktijd || '').slice(0, 50);
+    const porties = Number.isInteger(recept.porties) ? recept.porties : null;
+    const ingredienten = Array.isArray(recept.ingredienten) ? recept.ingredienten : [];
+    const stappen = Array.isArray(recept.stappen) ? recept.stappen.map(s => String(s).slice(0, 1000)) : [];
+    const tags = Array.isArray(recept.tags) ? recept.tags.map(t => String(t).slice(0, 50)) : [];
+
     let fotoUrl = null;
     try {
       const fotoNaam = `${Date.now()}.jpg`;
-      const { data: uploadData, error: uploadError } = await supabase.storage
+      const { error: uploadError } = await supabase.storage
         .from('recepten-fotos')
         .upload(fotoNaam, imageData, { contentType: mediaType });
       if (!uploadError) {
         const { data: urlData } = supabase.storage.from('recepten-fotos').getPublicUrl(fotoNaam);
-        fotoUrl = urlData?.publicUrl;
+        fotoUrl = urlData?.publicUrl || null;
       }
-    } catch(e) {
+    } catch (e) {
       console.log('Foto upload mislukt, doorgaan zonder foto:', e.message);
     }
 
-    // Sla recept op
     const { data, error } = await supabase.from('recepten').insert([{
-      naam: recept.naam,
-      ingredienten: JSON.stringify(recept.ingredienten),
-      stappen: JSON.stringify(recept.stappen),
-      porties: recept.porties || null,
-      bereidingstijd: recept.bereidingstijd || null,
-      kooktijd: recept.kooktijd || null,
-      keuken: recept.keuken || null,
-      tags: recept.tags || [],
+      naam,
+      ingredienten: JSON.stringify(ingredienten),
+      stappen: JSON.stringify(stappen),
+      porties,
+      bereidingstijd,
+      kooktijd,
+      keuken,
+      tags,
       foto_url: fotoUrl
     }]).select();
 
@@ -75,31 +131,38 @@ app.post('/upload', upload.single('foto'), async (req, res) => {
   } catch (err) {
     console.error('Upload fout:', err);
     if (req.file) {
-      try { fs.unlinkSync(req.file.path); } catch(e) {}
+      try { fs.unlinkSync(req.file.path); } catch (e) {}
     }
-    res.status(500).json({ error: err.message });
+    const veiligeBoodschap = err.message?.includes('Ongeldig') || err.message?.includes('toegestaan') || err.message?.includes('ontvangen')
+      ? err.message
+      : 'Er is een fout opgetreden bij het verwerken van de upload.';
+    res.status(500).json({ error: veiligeBoodschap });
   }
 });
 
 app.get('/recepten', async (req, res) => {
   try {
-    const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
     const { data, error } = await supabase.from('recepten').select('*').order('aangemaakt_op', { ascending: false });
-    if (error) throw new Error(error.message);
+    if (error) throw error;
     res.json(data || []);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Recepten ophalen fout:', err);
+    res.status(500).json({ error: 'Kon recepten niet ophalen.' });
   }
 });
 
 app.delete('/recepten/:id', async (req, res) => {
   try {
-    const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
-    const { error } = await supabase.from('recepten').delete().eq('id', req.params.id);
-    if (error) throw new Error(error.message);
+    const id = req.params.id;
+    if (!id || !/^[0-9a-f-]+$/i.test(id)) {
+      return res.status(400).json({ error: 'Ongeldig ID.' });
+    }
+    const { error } = await supabase.from('recepten').delete().eq('id', id);
+    if (error) throw error;
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Verwijderen fout:', err);
+    res.status(500).json({ error: 'Kon recept niet verwijderen.' });
   }
 });
 

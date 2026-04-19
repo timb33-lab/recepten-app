@@ -37,7 +37,25 @@
 </div>
 
 <script>
-let state = { view: 'library', recepten: [], loading: false, preview: null, error: null, geselecteerd: null };
+let state = { view: 'library', recepten: [], loading: false, preview: null, error: null, geselecteerdId: null };
+
+function esc(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#x27;');
+}
+
+function safeUrl(url) {
+  if (!url) return null;
+  try {
+    const u = new URL(url);
+    if (u.protocol === 'https:' || u.protocol === 'http:') return esc(url);
+  } catch (e) {}
+  return null;
+}
 
 async function laadRecepten() {
   try {
@@ -62,7 +80,7 @@ async function uploadFoto(file) {
     await laadRecepten();
     state.view = 'library';
   } catch(e) {
-    state.error = 'Fout bij uploaden: ' + e.message;
+    state.error = 'Fout bij uploaden: ' + esc(e.message);
     state.view = 'import';
   }
   state.loading = false;
@@ -70,55 +88,169 @@ async function uploadFoto(file) {
   render();
 }
 
-function go(view, extra) {
+function go(view, id) {
   state.view = view;
   state.error = null;
-  if (extra) Object.assign(state, extra);
+  if (id !== undefined) state.geselecteerdId = id;
   render();
 }
 
 async function verwijder(id) {
   if (!confirm('Weet je zeker dat je dit recept wil verwijderen?')) return;
-  await fetch('/recepten/' + id, { method: 'DELETE' });
+  await fetch('/recepten/' + encodeURIComponent(id), { method: 'DELETE' });
   await laadRecepten();
   state.view = 'library';
   render();
 }
 
 function render() {
-  const { view, recepten, loading, preview, error, geselecteerd } = state;
-  let h = '';
+  const { view, recepten, loading, preview, error, geselecteerdId } = state;
+  const geselecteerd = recepten.find(r => r.id === geselecteerdId) || null;
+  const app = document.getElementById('app');
 
-  h += `<div class="header"><div><h1>Receptenbibliotheek</h1><p class="sub">${recepten.length} ${recepten.length === 1 ? 'recept' : 'recepten'}</p></div><div style="display:flex;gap:8px;">`;
-  if (view !== 'library') h += `<button class="btn" onclick="go('library')">← Terug</button>`;
-  if (view === 'library') h += `<button class="btn btn-primary" onclick="go('import')">+ Recept toevoegen</button>`;
-  h += `</div></div>`;
+  const header = document.createElement('div');
+  header.className = 'header';
+
+  const headerLeft = document.createElement('div');
+  const h1 = document.createElement('h1');
+  h1.textContent = 'Receptenbibliotheek';
+  const sub = document.createElement('p');
+  sub.className = 'sub';
+  sub.textContent = `${recepten.length} ${recepten.length === 1 ? 'recept' : 'recepten'}`;
+  headerLeft.append(h1, sub);
+
+  const headerRight = document.createElement('div');
+  headerRight.style.cssText = 'display:flex;gap:8px;';
+  if (view !== 'library') {
+    const backBtn = document.createElement('button');
+    backBtn.className = 'btn';
+    backBtn.textContent = '← Terug';
+    backBtn.onclick = () => go('library');
+    headerRight.appendChild(backBtn);
+  }
+  if (view === 'library') {
+    const addBtn = document.createElement('button');
+    addBtn.className = 'btn btn-primary';
+    addBtn.textContent = '+ Recept toevoegen';
+    addBtn.onclick = () => go('import');
+    headerRight.appendChild(addBtn);
+  }
+  header.append(headerLeft, headerRight);
+
+  const content = document.createElement('div');
 
   if (view === 'library') {
     if (!recepten.length) {
-      h += `<div class="empty"><p style="font-size:32px;margin-bottom:12px;">📖</p><p style="font-size:15px;font-weight:500;margin-bottom:6px;">Nog geen recepten</p><p style="font-size:13px;color:#888;margin-bottom:20px;">Upload een foto van een recept om te beginnen.</p><button class="btn" onclick="go('import')">Eerste recept toevoegen</button></div>`;
+      const empty = document.createElement('div');
+      empty.className = 'empty';
+      empty.innerHTML = '<p style="font-size:32px;margin-bottom:12px;">📖</p>';
+      const t1 = document.createElement('p');
+      t1.style.cssText = 'font-size:15px;font-weight:500;margin-bottom:6px;';
+      t1.textContent = 'Nog geen recepten';
+      const t2 = document.createElement('p');
+      t2.style.cssText = 'font-size:13px;color:#888;margin-bottom:20px;';
+      t2.textContent = 'Upload een foto van een recept om te beginnen.';
+      const btn = document.createElement('button');
+      btn.className = 'btn';
+      btn.textContent = 'Eerste recept toevoegen';
+      btn.onclick = () => go('import');
+      empty.append(t1, t2, btn);
+      content.appendChild(empty);
     } else {
-      h += `<div class="grid">`;
+      const grid = document.createElement('div');
+      grid.className = 'grid';
       recepten.forEach(r => {
-        const ingr = typeof r.ingredienten === 'string' ? JSON.parse(r.ingredienten) : r.ingredienten;
-        h += `<div class="recipe-card" onclick="go('detail',{geselecteerd:${JSON.stringify(r).replace(/"/g,'&quot;')}})">`;
-        h += r.foto_url ? `<img src="${r.foto_url}" style="width:100%;height:110px;object-fit:cover;border-radius:8px;margin-bottom:10px;" />` : `<div style="width:100%;height:110px;background:#f5f5f0;border-radius:8px;margin-bottom:10px;display:flex;align-items:center;justify-content:center;font-size:28px;">🍽</div>`;
-        h += `<p style="font-weight:500;font-size:14px;margin:0;">${r.naam}</p><p style="font-size:12px;color:#888;margin:3px 0 6px;">${[r.porties && r.porties + ' p.', r.keuken].filter(Boolean).join(' · ')}</p>`;
-        (r.tags || []).slice(0, 2).forEach(t => { h += `<span class="tag">${t}</span>`; });
-        h += `</div>`;
+        const card = document.createElement('div');
+        card.className = 'recipe-card';
+        card.onclick = () => go('detail', r.id);
+
+        const fotoUrl = safeUrl(r.foto_url);
+        if (fotoUrl) {
+          const img = document.createElement('img');
+          img.src = fotoUrl;
+          img.style.cssText = 'width:100%;height:110px;object-fit:cover;border-radius:8px;margin-bottom:10px;';
+          img.alt = '';
+          card.appendChild(img);
+        } else {
+          const placeholder = document.createElement('div');
+          placeholder.style.cssText = 'width:100%;height:110px;background:#f5f5f0;border-radius:8px;margin-bottom:10px;display:flex;align-items:center;justify-content:center;font-size:28px;';
+          placeholder.textContent = '🍽';
+          card.appendChild(placeholder);
+        }
+
+        const naam = document.createElement('p');
+        naam.style.cssText = 'font-weight:500;font-size:14px;margin:0;';
+        naam.textContent = r.naam || '';
+        card.appendChild(naam);
+
+        const meta = document.createElement('p');
+        meta.style.cssText = 'font-size:12px;color:#888;margin:3px 0 6px;';
+        meta.textContent = [r.porties && r.porties + ' p.', r.keuken].filter(Boolean).join(' · ');
+        card.appendChild(meta);
+
+        (r.tags || []).slice(0, 2).forEach(t => {
+          const tag = document.createElement('span');
+          tag.className = 'tag';
+          tag.textContent = t;
+          card.appendChild(tag);
+        });
+
+        grid.appendChild(card);
       });
-      h += `</div>`;
+      content.appendChild(grid);
     }
   }
 
   if (view === 'import') {
     if (loading) {
-      h += `<div style="text-align:center;padding:3rem 0;">`;
-      if (preview) h += `<img src="${preview}" style="max-width:200px;border-radius:8px;margin-bottom:1rem;display:block;margin:0 auto 1rem;" />`;
-      h += `<div class="spinner"></div><p style="font-size:14px;color:#888;">Claude leest het recept uit en vertaalt naar Nederlands...</p></div>`;
+      const wrap = document.createElement('div');
+      wrap.style.cssText = 'text-align:center;padding:3rem 0;';
+      if (preview) {
+        const img = document.createElement('img');
+        img.src = preview;
+        img.style.cssText = 'max-width:200px;border-radius:8px;display:block;margin:0 auto 1rem;';
+        img.alt = '';
+        wrap.appendChild(img);
+      }
+      const spinner = document.createElement('div');
+      spinner.className = 'spinner';
+      const txt = document.createElement('p');
+      txt.style.cssText = 'font-size:14px;color:#888;';
+      txt.textContent = 'Claude leest het recept uit en vertaalt naar Nederlands...';
+      wrap.append(spinner, txt);
+      content.appendChild(wrap);
     } else {
-      h += `<label for="fi"><div class="upload-zone"><p style="font-size:32px;margin-bottom:12px;">📷</p><p style="font-size:15px;font-weight:500;margin-bottom:6px;">Foto van recept uploaden</p><p style="font-size:13px;color:#888;margin-bottom:16px;">Maak een foto met je telefoon of upload uit je galerij</p><span class="btn">Foto kiezen</span></div></label><input id="fi" type="file" accept="image/*" onchange="uploadFoto(this.files[0])" />`;
-      if (error) h += `<p style="font-size:13px;color:#cc3333;margin-top:12px;text-align:center;">${error}</p>`;
+      const label = document.createElement('label');
+      label.htmlFor = 'fi';
+      const zone = document.createElement('div');
+      zone.className = 'upload-zone';
+      zone.innerHTML = '<p style="font-size:32px;margin-bottom:12px;">📷</p>';
+      const zt1 = document.createElement('p');
+      zt1.style.cssText = 'font-size:15px;font-weight:500;margin-bottom:6px;';
+      zt1.textContent = 'Foto van recept uploaden';
+      const zt2 = document.createElement('p');
+      zt2.style.cssText = 'font-size:13px;color:#888;margin-bottom:16px;';
+      zt2.textContent = 'Maak een foto met je telefoon of upload uit je galerij';
+      const kiesBtn = document.createElement('span');
+      kiesBtn.className = 'btn';
+      kiesBtn.textContent = 'Foto kiezen';
+      zone.append(zt1, zt2, kiesBtn);
+      label.appendChild(zone);
+
+      const input = document.createElement('input');
+      input.id = 'fi';
+      input.type = 'file';
+      input.accept = 'image/*';
+      input.onchange = () => uploadFoto(input.files[0]);
+
+      content.append(label, input);
+
+      if (error) {
+        const errEl = document.createElement('p');
+        errEl.style.cssText = 'font-size:13px;color:#cc3333;margin-top:12px;text-align:center;';
+        errEl.textContent = error;
+        content.appendChild(errEl);
+      }
     }
   }
 
@@ -126,20 +258,92 @@ function render() {
     const s = geselecteerd;
     const ingr = typeof s.ingredienten === 'string' ? JSON.parse(s.ingredienten) : (s.ingredienten || []);
     const stappen = typeof s.stappen === 'string' ? JSON.parse(s.stappen) : (s.stappen || []);
-    h += `<div class="card">`;
-    if (s.foto_url) h += `<img src="${s.foto_url}" class="preview" />`;
-    h += `<h2 style="font-size:18px;font-weight:500;margin-bottom:4px;">${s.naam}</h2>`;
-    h += `<p style="font-size:13px;color:#888;margin-bottom:1rem;">${[s.porties && s.porties + ' personen', s.keuken, s.bereidingstijd && 'prep ' + s.bereidingstijd, s.kooktijd && 'koken ' + s.kooktijd].filter(Boolean).join(' · ')}</p>`;
-    if ((s.tags || []).length) { h += `<div style="margin-bottom:1rem;">`; s.tags.forEach(t => { h += `<span class="tag">${t}</span>`; }); h += `</div>`; }
-    h += `<hr class="divider"><p class="label">Ingrediënten</p>`;
-    ingr.forEach(i => { h += `<p style="font-size:13px;margin:3px 0;">${[i.hoeveelheid, i.eenheid, i.item].filter(Boolean).join(' ')}</p>`; });
-    h += `<hr class="divider"><p class="label">Bereiding</p>`;
-    stappen.forEach((s2, i) => { h += `<p style="font-size:13px;margin:6px 0;"><span style="font-weight:500;">${i + 1}.</span> ${s2}</p>`; });
-    h += `<hr class="divider"><button class="btn" style="font-size:13px;color:#cc3333;border-color:transparent;" onclick="verwijder(${s.id})">Verwijderen</button>`;
-    h += `</div>`;
+
+    const card = document.createElement('div');
+    card.className = 'card';
+
+    const fotoUrl = safeUrl(s.foto_url);
+    if (fotoUrl) {
+      const img = document.createElement('img');
+      img.src = fotoUrl;
+      img.className = 'preview';
+      img.alt = '';
+      card.appendChild(img);
+    }
+
+    const naam = document.createElement('h2');
+    naam.style.cssText = 'font-size:18px;font-weight:500;margin-bottom:4px;';
+    naam.textContent = s.naam || '';
+    card.appendChild(naam);
+
+    const metaParts = [
+      s.porties && s.porties + ' personen',
+      s.keuken,
+      s.bereidingstijd && 'prep ' + s.bereidingstijd,
+      s.kooktijd && 'koken ' + s.kooktijd
+    ].filter(Boolean);
+    const meta = document.createElement('p');
+    meta.style.cssText = 'font-size:13px;color:#888;margin-bottom:1rem;';
+    meta.textContent = metaParts.join(' · ');
+    card.appendChild(meta);
+
+    if ((s.tags || []).length) {
+      const tagsDiv = document.createElement('div');
+      tagsDiv.style.marginBottom = '1rem';
+      s.tags.forEach(t => {
+        const tag = document.createElement('span');
+        tag.className = 'tag';
+        tag.textContent = t;
+        tagsDiv.appendChild(tag);
+      });
+      card.appendChild(tagsDiv);
+    }
+
+    const hr1 = document.createElement('hr');
+    hr1.className = 'divider';
+    const ingrLabel = document.createElement('p');
+    ingrLabel.className = 'label';
+    ingrLabel.textContent = 'Ingrediënten';
+    card.append(hr1, ingrLabel);
+
+    ingr.forEach(i => {
+      const p = document.createElement('p');
+      p.style.cssText = 'font-size:13px;margin:3px 0;';
+      p.textContent = [i.hoeveelheid, i.eenheid, i.item].filter(Boolean).join(' ');
+      card.appendChild(p);
+    });
+
+    const hr2 = document.createElement('hr');
+    hr2.className = 'divider';
+    const stapLabel = document.createElement('p');
+    stapLabel.className = 'label';
+    stapLabel.textContent = 'Bereiding';
+    card.append(hr2, stapLabel);
+
+    stappen.forEach((stap, i) => {
+      const p = document.createElement('p');
+      p.style.cssText = 'font-size:13px;margin:6px 0;';
+      const nr = document.createElement('span');
+      nr.style.fontWeight = '500';
+      nr.textContent = (i + 1) + '. ';
+      p.appendChild(nr);
+      p.appendChild(document.createTextNode(stap));
+      card.appendChild(p);
+    });
+
+    const hr3 = document.createElement('hr');
+    hr3.className = 'divider';
+    const delBtn = document.createElement('button');
+    delBtn.className = 'btn';
+    delBtn.style.cssText = 'font-size:13px;color:#cc3333;border-color:transparent;';
+    delBtn.textContent = 'Verwijderen';
+    delBtn.onclick = () => verwijder(s.id);
+    card.append(hr3, delBtn);
+
+    content.appendChild(card);
   }
 
-  document.getElementById('app').innerHTML = h;
+  app.replaceChildren(header, content);
 }
 
 window.go = go;
